@@ -2,7 +2,6 @@ require('dotenv').config();
 
 const express = require('express');
 const multer = require('multer');
-const { ImageAnnotatorClient } = require('@google-cloud/vision');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const auth = require('../middleware/auth'); 
 
@@ -12,27 +11,9 @@ const router = express.Router();
 const storage = multer.memoryStorage();
 const upload = multer({ storage: storage, limits: { fileSize: 10 * 1024 * 1024 } }); // Limit file size (e.g., 10MB)
 
-// --- START: NEW CREDENTIALS LOGIC ---
-let visionClient;
-if (process.env.GCP_CREDENTIALS_JSON) {
-    // For production on Render: Parse the JSON from the environment variable
-    try {
-        const credentials = JSON.parse(process.env.GCP_CREDENTIALS_JSON);
-        visionClient = new ImageAnnotatorClient({ credentials });
-    } catch (e) {
-        console.error('Failed to parse GCP_CREDENTIALS_JSON:', e);
-    }
-} else if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
-    // For local development: Use the JSON file path
-    visionClient = new ImageAnnotatorClient();
-} else {
-    console.error('GCP credentials not found. Set GCP_CREDENTIALS_JSON or GOOGLE_APPLICATION_CREDENTIALS');
-}
-// --- END: NEW CREDENTIALS LOGIC ---
-
 // Initialize Gemini client
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-const geminiModel = genAI.getGenerativeModel({ model: "gemini-2.5-flash" }); // Use your working model
+const geminiModel = genAI.getGenerativeModel({ model: "gemini-3.5-flash-lite" });
 
 // Define allowed categories for Gemini
 const studentCategories = [
@@ -51,25 +32,10 @@ router.post('/process', auth, upload.single('receiptImage'), async (req, res) =>
     }
 
     try {
-        // --- 1. OCR using Google Cloud Vision ---
-        const [ocrResult] = await visionClient.textDetection(req.file.buffer);
-        const receiptText = ocrResult.fullTextAnnotation?.text;
-
-        if (!receiptText || receiptText.trim() === '') {
-            return res.status(400).json({ msg: 'Could not read any text from the image.' });
-        }
-
-
-        // --- 2. Extract Details using Gemini ---
         const prompt = `
             You are an intelligent receipt processor for a student's expense tracker (CashMate).
-            Analyze the following text extracted from a receipt.
+            Analyze the attached receipt image.
             Your goal is to extract the **vendor name**, the **total amount** paid (look for 'Total', 'Amount Due', etc.), the **date** of the transaction, and suggest the most likely **category** from the provided list.
-
-            Receipt Text:
-            \`\`\`
-            ${receiptText}
-            \`\`\`
 
             Allowed Categories: ${studentCategories.join(', ')}
 
@@ -85,7 +51,10 @@ router.post('/process', auth, upload.single('receiptImage'), async (req, res) =>
 
         const safetySettings = [ /* ... your safety settings ... */ ];
         const result = await geminiModel.generateContent({
-             contents: [{ role: "user", parts: [{ text: prompt }] }],
+             contents: [{ role: "user", parts: [
+                 { text: prompt },
+                 { inlineData: { mimeType: req.file.mimetype, data: req.file.buffer.toString("base64") } }
+             ] }],
              safetySettings,
              // Ensure Gemini responds with JSON
              generationConfig: { responseMimeType: "application/json" }
@@ -118,4 +87,4 @@ router.post('/process', auth, upload.single('receiptImage'), async (req, res) =>
     }
 });
 
-module.exports = router;
+module.exports = router;
